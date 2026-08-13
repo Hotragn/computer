@@ -195,15 +195,41 @@ the incremental push to tell the container "this path is gone". A
 single mutation (e.g. `rm -r`) records one tombstone per removed
 path, all sharing the same `rev` — the bumped value at delete time.
 
-**Pruning** *(planned; not yet wired)*. The target behaviour is to
-delete rows with `rev <= pushRev` in the same transaction that
-advances `pushRev` (see
-[02. Sync Protocol](./02_sync_protocol.md#watermarks)) — the container
-has acknowledged them, no future pull needs to replay them. Today
-`writeWatermark` only updates `_vfs_watermark`; there is no
-`DELETE FROM vfs_changes` anywhere in the package, so the table grows
-unboundedly with delete activity. Cheap to add once the apply path
-becomes push-atomic.
+**Pruning.** `pruneChanges` deletes rows at or below the lowest push
+cursor across the backends the caller names (see
+[02. Sync Protocol](./02_sync_protocol.md#watermarks)) — every one of
+them has acknowledged those rows, so no future pull needs to replay
+them. The predicate is a minimum across backends rather than a single
+`rev <= pushRev`, because `_vfs_push_cursor` is keyed by
+`(k, backend)` and pruning at one backend's cursor would destroy
+tombstones another has not been told about. A backend with no cursor
+row contributes 0 and stops the prune; naming no backends at all
+states that nothing consumes the log and reclaims it entirely.
+
+A push cursor is a `{rev, path}` pair, and a bounded push batch can
+stop inside a rev. Such a backend has received only the paths up to
+`path`, so that rev is not prunable for it and it contributes
+`rev - 1`; only a cursor with `path = NULL` counts at its own rev.
+Reading the flat `pushRev` watermark instead would license pruning a
+rev whose tail is still owed, which is why the floor is taken from
+the cursor.
+
+`fetchRev` deliberately takes no part. A fetch cursor is a position in
+the peer's rev space, not this store's, so folding it into the minimum
+would compare unrelated numbers.
+
+Pruning is caller-driven: the floor depends on which backends are
+registered, which the table cannot report, and `initializeSchema`
+seeds a `pushRev` row for the `default` backend on every database. The
+host-side entry point is `Workspace.compactChanges()`.
+
+How far the log has been pruned is recorded under the `prunedRev`
+watermark key. It only ever moves forward, so a `pushRev` reset back
+to 0 does not make the store forget that rows are missing. A peer that
+resumes from a cursor below that mark is served `ECHANGES_TRUNCATED`
+rather than a stream whose tombstones have been silently dropped; the
+puller resets to rev 0 and re-baselines. A rev-0 cursor is exempt,
+since it is asking for a full baseline rather than resuming.
 
 ### `_vfs_watermark` — sync state
 

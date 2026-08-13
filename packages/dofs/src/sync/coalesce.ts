@@ -2,6 +2,7 @@ import type { Database } from "../storage.js";
 import { type ChangeEntry, materialiseChange } from "./changes.js";
 import { isIgnored } from "./ignore.js";
 import { pathsOf } from "./paths.js";
+import { assertChangesNotTruncated } from "./prune.js";
 import { type ChangeCursor, compareChangeCursors } from "./watermarks.js";
 
 // Yield one ChangeEntry per path touched after `after`. Per-path
@@ -40,6 +41,15 @@ export async function* coalesceChanges(
   const ignore = options.ignore ?? [];
   const cursor = typeof after === "number" ? { rev: after, path: null } : after;
   const through = options.through;
+
+  // The tombstone scan below can only see rows the prune has left
+  // behind, so a cursor from before the prune floor would silently
+  // yield live entries with their matching deletes missing. Refuse
+  // the whole stream instead. Callers that need the check before the
+  // first pull of the generator — the RPC server, which hands back a
+  // stream stub and would otherwise surface the failure mid-transfer —
+  // call assertChangesNotTruncated themselves.
+  assertChangesNotTruncated(db, cursor);
 
   // Build the per-path candidate set in two passes, keeping the
   // highest rev seen for each path. A live mutation that landed

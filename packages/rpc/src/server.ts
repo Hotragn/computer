@@ -6,6 +6,7 @@
 
 import {
   applyChangesSync,
+  assertChangesNotTruncated,
   type ChangeCursor,
   type ChangeEntry,
   coalesceChanges,
@@ -181,6 +182,15 @@ class SyncRPCServer extends RpcTarget implements SyncRPC {
       }
     }
     const after = input.after ?? { rev: 0, path: null };
+    // The cursor belongs to the peer, and this side keeps no record of
+    // how far any peer has read. If it sits below our pruned change
+    // log we can no longer produce the tombstones it is owed, so fail
+    // the call rather than stream a partial answer the peer would
+    // mistake for a complete one. coalesceChanges asserts the same
+    // thing, but it is an async generator whose body does not run
+    // until the first pull — checking here rejects the RPC itself
+    // instead of tearing down a stream the peer has already accepted.
+    assertChangesNotTruncated(this.db, after);
     const ignore = input.ignore ?? this.options.ignore;
     const snapshotRev = currentRev(this.db);
     const snapshotCursor = { rev: snapshotRev, path: null };

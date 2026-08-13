@@ -50,6 +50,12 @@ export { DEFAULT_IGNORE, isIgnored } from "./sync/ignore.js";
 export { assertAppliedPushCursor } from "./sync/invariant.js";
 export type { ManifestChunk } from "./sync/manifests.js";
 export { buildManifest, MANIFEST_VERSION } from "./sync/manifests.js";
+export type { PruneChangesOptions, PruneChangesResult } from "./sync/prune.js";
+// Change-log pruning. vfs_changes is append-only on every other
+// path in the package; these are the only helpers that give rows
+// back, plus the guard that stops a pruned log from being served to
+// a peer resuming from underneath it.
+export { assertChangesNotTruncated, prunableRev, pruneChanges, prunedRev } from "./sync/prune.js";
 export { pushObjects } from "./sync/push.js";
 export type { ChangeCursor, WatermarkKey } from "./sync/watermarks.js";
 export {
