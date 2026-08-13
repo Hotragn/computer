@@ -25,6 +25,9 @@ import {
   compareChangeCursors,
   Database,
   type DurableObjectStorageLike,
+  type GcOptions,
+  type GcResult,
+  gc,
   initializeSchema,
   SQLiteWorkspaceProvider,
   WorkspaceFilesystem,
@@ -829,6 +832,30 @@ export class Workspace {
         span.setAttribute("workspace.sync.applied", outcome.value.applied);
       },
     );
+  }
+
+  /**
+   * Reclaim blob and manifest rows nothing references any more, and
+   * report what was freed.
+   *
+   * Content-addressed rows outlive the nodes that pointed at them.
+   * An overwrite drops the old chunk list, an `rm` drops all of them,
+   * and a streaming write that fails partway through leaves staged
+   * bytes no inode ever linked. None of those paths reclaim anything
+   * on their own, so in a Durable Object — where SQLite is the
+   * durable substrate — the bytes accumulate with no operator remedy
+   * short of recreating the workspace.
+   *
+   * Rows younger than `safetyWindowMs` are never swept, so a sweep
+   * running alongside an active streaming write cannot take bytes out
+   * from under it. The default window is an hour, which makes this
+   * safe to call at any time.
+   *
+   * Scheduling is the caller's: run it from an alarm, after a large
+   * delete, or not at all.
+   */
+  gc(options: GcOptions = {}): GcResult {
+    return gc(this.#db, { now: this.#now, ...options });
   }
 
   #pullResolved(resolvedId: string | undefined, expectedRuntimeId?: string): Promise<ApplyResult> {

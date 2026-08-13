@@ -2298,3 +2298,40 @@ describe("Workspace Think compatibility", () => {
     expect(ws).not.toHaveProperty("stat");
   });
 });
+
+describe("Workspace.gc", () => {
+  function blobCount(ws: Workspace): number {
+    return ws.provider().db.scalar<number>("SELECT COUNT(*) FROM vfs_blobs") ?? 0;
+  }
+
+  it("reclaims the blobs an overwrite orphaned", async () => {
+    const ws = new Workspace({ storage: makeStorage(), now: () => 1000 });
+    await ws.fs.writeFile("/x.txt", "first");
+    await ws.fs.writeFile("/x.txt", "second");
+    expect(blobCount(ws)).toBe(2);
+
+    expect(ws.gc({ now: () => 999_999, safetyWindowMs: 0 })).toEqual({
+      blobsFreed: 1,
+      manifestsFreed: 1,
+    });
+    expect(blobCount(ws)).toBe(1);
+    expect(await ws.fs.readFile("/x.txt", "utf8")).toBe("second");
+  });
+
+  it("keeps rows inside the safety window", async () => {
+    const ws = new Workspace({ storage: makeStorage(), now: () => 1000 });
+    await ws.fs.writeFile("/x.txt", "first");
+    await ws.fs.writeFile("/x.txt", "second");
+
+    // The default window is an hour, and the workspace clock has
+    // barely moved, so a sweep here must not take anything a
+    // concurrent writer could still be staging against.
+    expect(ws.gc()).toEqual({ blobsFreed: 0, manifestsFreed: 0 });
+    expect(blobCount(ws)).toBe(2);
+  });
+
+  it("reports nothing freed on an untouched workspace", () => {
+    const ws = new Workspace({ storage: makeStorage(), now: () => 1000 });
+    expect(ws.gc({ safetyWindowMs: 0 })).toEqual({ blobsFreed: 0, manifestsFreed: 0 });
+  });
+});

@@ -23,7 +23,7 @@ export interface MountBase {
   // Hard cap on total bytes the mount may land in vfs_nodes.
   // Exceeding aborts materialize() and the indexer rolls back the
   // subtree under the mount root via fs.rm. Stream-staged blob
-  // rows may briefly linger and are reaped by gc(). Undefined
+  // rows linger until the host runs Workspace.gc(). Undefined
   // means no cap.
   readonly maxBytes?: number;
   // Hard cap on entry count (files + directories) the mount may

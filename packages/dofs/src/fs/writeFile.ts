@@ -331,8 +331,9 @@ export async function writeFile(
 // {hash, size} entries that's O(file_size / CHUNK_SIZE) bytes — not
 // O(file_size).
 //
-// Failure mid-stream leaves blob rows behind; gc() reaps orphans on
-// its next pass since no node references them.
+// Failure mid-stream leaves blob rows behind. No node references
+// them, so nothing reclaims them until a caller runs gc(); there is
+// no pass of its own.
 async function writeFileStreaming(
   db: Database,
   path: string,
@@ -345,8 +346,9 @@ async function writeFileStreaming(
     throw createWorkspaceError("EISDIR", "cannot write to the root directory", canonical);
   }
   // Reject before we stage any blob bytes so known failures do not grow
-  // orphan blob rows that gc() then has to reap. Resolve both lexical and
-  // effective paths so a symlink cannot defer an EROFS failure until commit.
+  // orphan blob rows that a caller's gc() then has to reap. Resolve both
+  // lexical and effective paths so a symlink cannot defer an EROFS failure
+  // until commit.
   resolveWriteTarget(db, parts, canonical, options);
   const mode = (options.mode ?? 0o644) & 0o7777;
   const mtime = now();
@@ -1193,7 +1195,7 @@ export function writeFileSync(
     const inode = target.kind === "existing" ? target.inode : insertFileNode(db, mode, mtime);
     if (target.kind === "existing") {
       // Replace the existing representation. Orphaned blobs (if any)
-      // are cleaned up by a later gc() pass.
+      // stay until a caller runs gc().
       db.run("DELETE FROM vfs_chunks WHERE inode = ?", inode);
     } else {
       insertFileDirent(db, target.parentInode, target.leafName, inode, target.canonicalPath);
