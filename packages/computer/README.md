@@ -135,9 +135,15 @@ one optional group per command at
 and pass them to `WorkerShellBackend`'s `commands` option; a group you
 never import is unreachable in your bundle and the bundler drops
 it. The optional groups are `curl`, `html-to-markdown`, `python`,
-`sqlite`, `js-exec`, `yq`, `file`, `xan`, and `jq`. `curl` runs on
+`js-exec`, `yq`, `file`, `xan`, and `jq`. `curl` runs on
 the isolate's global `fetch` (no `undici` in the bundle); egress
 stays governed by the Dynamic Worker's `globalOutbound`.
+
+`sqlite` is published as a group but does not work on this backend:
+`sqlite3` runs in a worker thread loaded from disk at run time, which
+the bundler cannot see and the isolate cannot spawn. Run `sqlite3` on
+the container backend instead. See
+[`docs/12_worker_backend.md`](../../docs/12_worker_backend.md).
 
 Now `exec` runs against the same files your `fs` calls wrote:
 
