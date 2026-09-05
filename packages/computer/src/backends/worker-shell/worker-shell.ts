@@ -82,6 +82,32 @@ interface WorkerShellContext {
   };
 }
 
+// The Dynamic Worker reaches back into this Durable Object through
+// ctx.exports. Two independent setup mistakes leave that unusable, and
+// both surface as the same TypeError naming WorkspaceServiceProxy — a
+// symbol the caller never wrote — because the property access on an
+// undefined ctx.exports throws before the name is ever consulted. The
+// usual cause is a compatibility date before 2025-11-17, which is when
+// ctx.exports became available by default. Check
+// each cause and say which one it is.
+function assertHostExports(ctx: WorkerShellContext): void {
+  const hostExports = (ctx as Partial<WorkerShellContext> | undefined)?.exports;
+  if (hostExports === undefined) {
+    throw new Error(
+      "WorkerShellBackend: ctx.exports is undefined, so the shell cannot reach this " +
+        "Durable Object. Set compatibility_date to 2025-11-17 or later, or add " +
+        '"enable_ctx_exports" to compatibility_flags.',
+    );
+  }
+  if (typeof hostExports.WorkspaceServiceProxy !== "function") {
+    throw new Error(
+      "WorkerShellBackend: WorkspaceServiceProxy is not exported from your Worker. " +
+        "Re-export it from the entry module: export { WorkspaceServiceProxy } from " +
+        '"@cloudflare/computer";',
+    );
+  }
+}
+
 export type WorkerShellSource =
   | {
       type: "loader";
@@ -223,6 +249,7 @@ export class WorkerShellBackend implements WorkspaceBackend {
     const loader = source?.loader ?? (this.#options.loader as WorkerShellLoader);
     const workspace = source?.workspace ?? (this.#options.workspace as WorkspaceServiceProxyProps);
     const ctx = (source?.ctx ?? this.#options.ctx) as WorkerShellContext;
+    assertHostExports(ctx);
     if (this.#egressCacheKey === undefined) {
       this.#egressCacheKey = egressCacheKey(this.#egress);
     }

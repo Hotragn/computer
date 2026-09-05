@@ -540,3 +540,35 @@ describe("WorkerShellBackend", () => {
     expect(factoryCalls).toBe(1);
   });
 });
+
+describe("WorkerShellBackend ctx.exports diagnostics", () => {
+  // Both setup mistakes previously surfaced as the same TypeError
+  // naming WorkspaceServiceProxy, which the caller never wrote. The
+  // point of these tests is that the two are now told apart.
+  function backendWith(ctx: unknown): WorkerShellBackend {
+    return new WorkerShellBackend({
+      loader: {
+        get: () => {
+          throw new Error("loader should not be reached");
+        },
+      } as never,
+      workspace: { binding: "Agent", id: "test-id" },
+      ctx: ctx as never,
+    });
+  }
+
+  it("names the compatibility date when ctx.exports is undefined", async () => {
+    await expect(backendWith({}).connect()).rejects.toThrow(/2025-11-17/);
+    await expect(backendWith({}).connect()).rejects.toThrow(/enable_ctx_exports/);
+  });
+
+  it("names the missing re-export when WorkspaceServiceProxy is absent", async () => {
+    await expect(backendWith({ exports: {} }).connect()).rejects.toThrow(
+      /WorkspaceServiceProxy is not exported/,
+    );
+  });
+
+  it("does not mention the flag when only the re-export is missing", async () => {
+    await expect(backendWith({ exports: {} }).connect()).rejects.not.toThrow(/enable_ctx_exports/);
+  });
+});
