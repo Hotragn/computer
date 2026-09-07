@@ -177,7 +177,8 @@ export type WireErrorCode =
   | "EAUTH"
   | "EPROTOCOL"
   | "EEXEC_BUSY"
-  | "ELOG_TRUNCATED";
+  | "ELOG_TRUNCATED"
+  | "ECHANGES_TRUNCATED";
 
 export interface WireError {
   code: WireErrorCode;

@@ -2298,3 +2298,58 @@ describe("Workspace Think compatibility", () => {
     expect(ws).not.toHaveProperty("stat");
   });
 });
+
+describe("Workspace.compactChanges", () => {
+  // Count the tombstone rows fs.rm leaves behind in vfs_changes.
+  function tombstones(ws: Workspace): number {
+    return ws.provider().db.scalar<number>("SELECT COUNT(*) FROM vfs_changes") ?? 0;
+  }
+
+  it("reclaims tombstones once the backend has acknowledged them", async () => {
+    const ws = new Workspace({ storage: makeStorage(), backends: [makeBackend("container")] });
+    await ws.fs.writeFile("/gone.txt", "x");
+    await ws.fs.rm("/gone.txt", {});
+    expect(tombstones(ws)).toBe(1);
+
+    // Nothing has been pushed, so the backend is still owed the
+    // tombstone and the floor holds at zero.
+    expect(ws.compactChanges()).toEqual({ prunedRev: 0, rowsFreed: 0 });
+    expect(tombstones(ws)).toBe(1);
+
+    await ws.push();
+    const result = ws.compactChanges();
+    expect(result.rowsFreed).toBe(1);
+    expect(result.prunedRev).toBeGreaterThan(0);
+    expect(tombstones(ws)).toBe(0);
+  });
+
+  it("holds the floor while a second backend is behind", async () => {
+    const ws = new Workspace({
+      storage: makeStorage(),
+      backends: [makeBackend("a"), makeBackend("b")],
+    });
+    await ws.fs.writeFile("/gone.txt", "x");
+    await ws.fs.rm("/gone.txt", {});
+
+    // Only "a" is told. Pruning here would destroy the only record
+    // that "b" has of the delete.
+    await ws.push("a");
+    expect(ws.compactChanges()).toEqual({ prunedRev: 0, rowsFreed: 0 });
+    expect(tombstones(ws)).toBe(1);
+
+    await ws.push("b");
+    expect(ws.compactChanges().rowsFreed).toBe(1);
+    expect(tombstones(ws)).toBe(0);
+  });
+
+  it("reclaims on a workspace with no backends at all", async () => {
+    // Nothing consumes the log, so nothing can be owed a tombstone.
+    const ws = new Workspace({ storage: makeStorage() });
+    await ws.fs.writeFile("/gone.txt", "x");
+    await ws.fs.rm("/gone.txt", {});
+    expect(tombstones(ws)).toBe(1);
+
+    expect(ws.compactChanges().rowsFreed).toBe(1);
+    expect(tombstones(ws)).toBe(0);
+  });
+});

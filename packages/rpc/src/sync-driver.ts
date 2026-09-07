@@ -131,7 +131,27 @@ async function pullOnceImpl(
   // invariant trip, and any throw inside the batch loop. Disposing the
   // envelope tears down the contained stream stub, releasing the
   // remote iterator.
-  const fetchResult = await remote.fetchChanges({ after });
+  //
+  // A remote that has pruned its change log past our cursor rejects
+  // the call outright rather than serving a stream whose tombstones
+  // it can no longer produce. That is the same class of recoverable
+  // divergence the reset-and-retry path below handles, arriving one
+  // step earlier: our cursor is stale, and a rev-0 baseline is the
+  // repair. Reset and retry once. A second truncation after the reset
+  // means the remote is refusing a rev-0 cursor, which it never
+  // should, so let that one surface.
+  let fetchResult: Awaited<ReturnType<SyncRPC["fetchChanges"]>>;
+  try {
+    fetchResult = await remote.fetchChanges({ after });
+  } catch (err) {
+    if (retried || (err as { code?: string })?.code !== "ECHANGES_TRUNCATED") throw err;
+    console.debug("[pullOnce] remote change log pruned past our cursor; re-baselining", {
+      backend,
+      after,
+    });
+    writeFetchCursor(db, { rev: 0, path: null }, backend);
+    return pullOnceImpl(db, remote, backend, true);
+  }
   try {
     const { currentCursor, appliedPushCursor } = fetchResult;
     // Cross-side watermark divergence. Two shapes are recoverable:

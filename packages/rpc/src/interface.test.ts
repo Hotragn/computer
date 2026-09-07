@@ -28,6 +28,8 @@ const COVERAGE: Record<WireErrorCode, string> = {
     "computerd:exec/runner.ts throws when an id is reused while live, or a second subscriber attaches.",
   ELOG_TRUNCATED:
     "computerd:exec/log.ts throws on replay() when the meta row marks the log as evicted.",
+  ECHANGES_TRUNCATED:
+    "dofs:sync/prune.ts throws from fetchChanges when the peer's cursor sits below the pruned change log.",
 };
 
 describe("WireErrorCode coverage registry", () => {

@@ -26,6 +26,8 @@ import {
   Database,
   type DurableObjectStorageLike,
   initializeSchema,
+  type PruneChangesResult,
+  pruneChanges,
   SQLiteWorkspaceProvider,
   WorkspaceFilesystem,
 } from "@cloudflare/dofs";
@@ -829,6 +831,36 @@ export class Workspace {
         span.setAttribute("workspace.sync.applied", outcome.value.applied);
       },
     );
+  }
+
+  /**
+   * Drop tombstones every syncing backend has already been told
+   * about, bounding the change log against delete activity.
+   *
+   * `vfs_changes` gains a row for every removed path and loses none
+   * on its own, so an agent loop that repeatedly builds and cleans a
+   * tree grows the table for the lifetime of the Durable Object. This
+   * is the reclaim pass. It is safe to call at any time and cheap
+   * when there is nothing to do.
+   *
+   * The floor is the lowest push cursor across the backends that
+   * consume the log, so a backend that is registered but has not
+   * pushed yet holds the floor at zero and nothing is reclaimed until
+   * it has. Backends that read this store directly rather than
+   * syncing against it — module backends, and any connected handle
+   * declaring `sync: "none"` — never consume tombstones and are left
+   * out of the floor entirely; counting them would pin it at zero
+   * forever. A workspace with no syncing backend has no consumer at
+   * all, so the whole log is reclaimed.
+   *
+   * Scheduling is the caller's: run it from an alarm, after a batch
+   * of deletes, or not at all.
+   */
+  compactChanges(): PruneChangesResult {
+    const backends = this.#backends
+      .filter((backend) => this.#handles.get(backend.id)?.sync !== "none")
+      .map((backend) => backend.id);
+    return pruneChanges(this.#db, { backends });
   }
 
   #pullResolved(resolvedId: string | undefined, expectedRuntimeId?: string): Promise<ApplyResult> {

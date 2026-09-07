@@ -4,6 +4,7 @@ import {
   currentRev,
   Database,
   initializeSchema,
+  pruneChanges,
   readFetchCursor,
   readWatermark,
   SQLiteWorkspaceProvider,
@@ -1309,6 +1310,93 @@ describe("sync driver — reconcileWatermarks", () => {
       expect(readFetchCursor(local)).toEqual({ rev: remoteCurrent, path: null });
       expect(readWatermark(local, "pushRev")).toBe(0);
     } finally {
+      remote.close();
+    }
+  });
+});
+
+describe("pruned change logs", () => {
+  // Prune `remote` through its current rev, as a host that has
+  // acknowledged everything so far would.
+  function pruneThroughCurrent(db: Database, backend: string): number {
+    const rev = currentRev(db);
+    writeWatermark(db, "pushRev", rev, backend);
+    pruneChanges(db, { backends: [backend] });
+    return rev;
+  }
+
+  it("refuses a fetch from below the pruned floor instead of under-serving it", async () => {
+    const remote = makePeer();
+    try {
+      const provider = new SQLiteWorkspaceProvider(remote.db, { now: () => 1 });
+      provider.writeFileSync("/gone.txt", "x");
+      provider.unlinkSync("/gone.txt");
+      const floor = pruneThroughCurrent(remote.db, "host");
+
+      let caught: unknown;
+      try {
+        await remote.rpc.fetchChanges({ after: { rev: floor - 1, path: null } });
+      } catch (err) {
+        caught = err;
+      }
+      // The RPC itself rejects. Without the guard the peer would be
+      // handed a stream that silently omits the /gone.txt tombstone
+      // and would keep a file the remote considers deleted.
+      expect((caught as { code?: string })?.code).toBe("ECHANGES_TRUNCATED");
+    } finally {
+      remote.close();
+    }
+  });
+
+  it("re-baselines a stale puller instead of leaving it diverged", async () => {
+    const remote = makePeer();
+    const local = makePeer();
+    try {
+      const providerRemote = new SQLiteWorkspaceProvider(remote.db, { now: () => 1 });
+      providerRemote.writeFileSync("/kept.txt", "kept");
+      providerRemote.writeFileSync("/gone.txt", "gone");
+      providerRemote.unlinkSync("/gone.txt");
+      const floor = pruneThroughCurrent(remote.db, "host");
+
+      // The puller is stranded below the floor: it last read before
+      // the delete, so it is owed a tombstone that no longer exists.
+      writeFetchCursor(local.db, { rev: floor - 1, path: null });
+
+      const applied = await pullOnce(local.db, remote.rpc);
+
+      // pullOnce resets to rev 0 and re-baselines rather than
+      // propagating the failure, so the puller converges on the
+      // remote's live tree.
+      expect(fileEntries(local.db)).toContain("kept.txt");
+      expect(fileEntries(local.db)).not.toContain("gone.txt");
+      expect(applied.applied).toBeGreaterThan(0);
+      expect(readFetchCursor(local.db).rev).toBe(currentRev(remote.db));
+    } finally {
+      local.close();
+      remote.close();
+    }
+  });
+
+  it("serves an unpruned remote from a stale cursor as before", async () => {
+    const remote = makePeer();
+    const local = makePeer();
+    try {
+      const providerRemote = new SQLiteWorkspaceProvider(remote.db, { now: () => 1 });
+      providerRemote.writeFileSync("/kept.txt", "kept");
+      providerRemote.writeFileSync("/gone.txt", "gone");
+      providerRemote.unlinkSync("/gone.txt");
+
+      // No prune has run, so the tombstone is still on the wire and
+      // the incremental path is untouched by any of this.
+      const entries = await drainStream(
+        (await remote.rpc.fetchChanges({ after: { rev: 0, path: null } })).stream,
+      );
+      expect(entries.some((e) => e.kind === "delete" && e.path === "/gone.txt")).toBe(true);
+
+      await pullOnce(local.db, remote.rpc);
+      expect(fileEntries(local.db)).toContain("kept.txt");
+    } finally {
+      local.close();
       remote.close();
     }
   });

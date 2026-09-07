@@ -12,6 +12,7 @@ export type WorkspaceErrorCode =
   | "EBADF"
   | "ELOOP"
   | "EUNKNOWN_HASH"
+  | "ECHANGES_TRUNCATED"
   | "EIO";
 
 export interface WorkspaceFsError extends Error {
