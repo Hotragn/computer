@@ -9,7 +9,7 @@ import { gc } from "./gc.js";
 import { readFile } from "./readFile.js";
 import { rm } from "./rm.js";
 import { withDB } from "./with-db.js";
-import { writeFile } from "./writeFile.js";
+import { CHUNK_SIZE, writeFile } from "./writeFile.js";
 
 function blobCount(db: Database): number {
   return db.scalar<number>("SELECT COUNT(*) FROM vfs_blobs") ?? 0;
@@ -143,6 +143,100 @@ describe("gc", () => {
       // does not sweep anything.
       expect(gc(db, { now: () => 1500 })).toEqual({ blobsFreed: 0, manifestsFreed: 0 });
       expect(blobCount(db)).toBe(2);
+    });
+  });
+});
+
+describe("gc reachability", () => {
+  it("is exported from the package root", async () => {
+    // The regression this file previously could not catch: gc was
+    // implemented, tested, and given a dedicated partial index in the
+    // schema, but it was never exported and nothing called it, so no
+    // orphan was ever reclaimed. Importing through the package's
+    // public entry point is what makes that observable.
+    const dofs = await import("@cloudflare/dofs");
+    expect(typeof dofs.gc).toBe("function");
+
+    await withDB(async (db) => {
+      await writeFile(db, "/x.txt", "first", {}, () => 1000);
+      await writeFile(db, "/x.txt", "second", {}, () => 1000);
+      expect(dofs.gc(db, { now: () => 2000, safetyWindowMs: 0 })).toEqual({
+        blobsFreed: 1,
+        manifestsFreed: 1,
+      });
+    });
+  });
+
+  it("reclaims the blob rows an interrupted streaming write leaves behind", async () => {
+    await withDB(async (db) => {
+      // writeFileStreaming stages each full window into vfs_blobs as
+      // it reads, and only links them from an inode once the source
+      // drains. A failure in between is the leak the comment on that
+      // path has always pointed at gc() to clean up.
+      const window = new Uint8Array(CHUNK_SIZE).fill(65);
+      // Enqueueing and erroring in the same tick would discard the
+      // chunk with the queue; the window has to reach the writer
+      // before the source fails.
+      let served = false;
+      const source = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!served) {
+            served = true;
+            controller.enqueue(window);
+            return;
+          }
+          controller.error(new Error("source failed mid-stream"));
+        },
+      });
+
+      await expect(writeFile(db, "/partial.bin", source, {}, () => 1000)).rejects.toThrow(
+        "source failed mid-stream",
+      );
+
+      // The bytes are staged and unreferenced: no inode ever linked
+      // them, so nothing but gc can find them again.
+      expect(blobCount(db)).toBe(1);
+      expect(blobBytesCount(db)).toBe(1);
+      expect(db.scalar<number>("SELECT COUNT(*) FROM vfs_chunks")).toBe(0);
+
+      // Inside the safety window a concurrent writer might still be
+      // staging against these rows, so they stay.
+      expect(gc(db, { now: () => 1500, safetyWindowMs: 60_000 })).toEqual({
+        blobsFreed: 0,
+        manifestsFreed: 0,
+      });
+      expect(blobCount(db)).toBe(1);
+
+      expect(gc(db, { now: () => 999_999, safetyWindowMs: 60_000 }).blobsFreed).toBe(1);
+      expect(blobCount(db)).toBe(0);
+      expect(blobBytesCount(db)).toBe(0);
+    });
+  });
+
+  it("leaves a live file untouched while reclaiming an interrupted one", async () => {
+    await withDB(async (db) => {
+      await writeFile(db, "/keep.txt", "live content", {}, () => 1000);
+
+      const window = new Uint8Array(CHUNK_SIZE).fill(66);
+      // Enqueueing and erroring in the same tick would discard the
+      // chunk with the queue; the window has to reach the writer
+      // before the source fails.
+      let served = false;
+      const source = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!served) {
+            served = true;
+            controller.enqueue(window);
+            return;
+          }
+          controller.error(new Error("source failed mid-stream"));
+        },
+      });
+      await expect(writeFile(db, "/partial.bin", source, {}, () => 1000)).rejects.toThrow();
+      expect(blobCount(db)).toBe(2);
+
+      expect(gc(db, { now: () => 999_999, safetyWindowMs: 0 }).blobsFreed).toBe(1);
+      expect(await readFile(db, "/keep.txt", "utf8")).toBe("live content");
     });
   });
 });

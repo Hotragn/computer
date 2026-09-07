@@ -6,6 +6,11 @@ export {
   type WorkspaceFilesystemOptions,
 } from "./fs/filesystem.js";
 export type { FindOptions, WorkspaceFoundEntry } from "./fs/find.js";
+// Orphan reclamation. Blob and manifest rows outlive the nodes that
+// referenced them — an interrupted streaming write, an overwrite, an
+// rm — and nothing else in the package removes them, so a consumer
+// that never calls this leaks storage for the lifetime of the store.
+export { type GcOptions, type GcResult, gc } from "./fs/gc.js";
 export type {
   GrepOptions,
   WorkspaceGrepContextLine,
