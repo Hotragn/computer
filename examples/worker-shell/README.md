@@ -107,26 +107,30 @@ always-on core plus one optional group per command at
 `@cloudflare/computer/shell/<feature>`. `WorkerShellBackend` assembles
 core with whatever groups you pass to its `commands` option and
 spreads the result into the Loader callback internally. This
-example opts `curl` and `sqlite` in:
+example opts `curl` and `jq` in:
 
 ```ts
-import curlModules from "@cloudflare/computer/shell/curl";
-import sqliteModules from "@cloudflare/computer/shell/sqlite";
+import curl from "@cloudflare/computer/shell/curl";
+import jq from "@cloudflare/computer/shell/jq";
 
 new WorkerShellBackend({
   loader: env.LOADER,
   workspace: { binding: "ContainerExample", id: ctx.id.toString() },
   ctx,
-  commands: [curlModules, sqliteModules],
+  commands: [curl, jq],
 });
 ```
 
 A group you never import (`html-to-markdown`, `python`, `js-exec`,
-`yq`, `file`, `xan`, `jq`, or either of the two above) is
+`yq`, `file`, `xan`, or either of the two above) is
 unreachable in the bundle and the bundler drops it — opting a
 command in is a single import, and opting out is deleting it. The
 core entry module parses on cold start; each opted-in group's
 chunks stay cold until a script reaches for them.
+
+`sqlite` is published as a group but does not work on this backend;
+`sqlite3` needs a worker thread the isolate cannot spawn. See
+[`docs/12_worker_backend.md`](../../docs/12_worker_backend.md).
 
 ```sh
 npm run dev --workspace @example/computer-worker-shell

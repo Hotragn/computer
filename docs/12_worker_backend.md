@@ -305,13 +305,12 @@ The DO's backend wiring:
 
 ```ts
 import curlModules from "@cloudflare/computer/shell/curl";
-import sqliteModules from "@cloudflare/computer/shell/sqlite";
 
 new WorkerShellBackend({
   loader: env.LOADER,
   workspace: { binding: "ContainerExample", id: ctx.id.toString() },
   ctx,
-  commands: [curlModules, sqliteModules],
+  commands: [curlModules],
 })
 ```
 
@@ -337,8 +336,17 @@ import htmlToMarkdownModules from "@cloudflare/computer/shell/html-to-markdown";
 A group you never import is unreachable in your module graph, so
 the bundler drops it — there is no build-time flag to set and no
 default-on cost to opt out of. The full set of optional groups is
-`curl`, `html-to-markdown`, `python`, `sqlite`, `js-exec`, `yq`,
-`file`, `xan`, and `jq`.
+`curl`, `html-to-markdown`, `python`, `js-exec`, `yq`, `file`,
+`xan`, and `jq`.
+
+`sqlite` is published as a group but does not work on this backend.
+just-bash runs `sqlite3` in a worker thread that it locates on disk at
+run time, so the module never appears in the bundler's import graph and
+never reaches the modules table; the sql.js WebAssembly binary it loads
+through `locateFile` is absent for the same reason. Reaching the command
+would need a filesystem, that binary, and `node:worker_threads`, and the
+isolate offers none of the three. The container backend has a real
+filesystem and can spawn processes, so run `sqlite3` there instead.
 
 `curl` runs on a `SecureFetch` adapter over the isolate's global
 `fetch` — `undici` is redirected to a throwing stub at build time
